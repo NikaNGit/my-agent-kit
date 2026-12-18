@@ -21,3 +21,9 @@ Use the default triage labels. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Use a multi-context layout. See `docs/agents/domain.md`.
+
+## Language conventions
+
+- Write human-facing content in Russian, including reports, pull requests, issue descriptions, and specifications.
+- Write agent-facing instructions and documentation in English.
+
