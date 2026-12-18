@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прототип логики панели</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;color:#202b35;background:#f3f5f7;margin:0}main{max-width:960px;margin:auto;padding:28px 20px 60px}h1,h2,h3{line-height:1.2}section,article{background:white;border:1px solid #d7dfe5;border-radius:12px;padding:16px;margin:12px 0}button{font:inherit;background:#fff;color:#164d65;border:1px solid #9fb8c4;border-radius:8px;padding:7px 12px;cursor:pointer;margin:3px}button:hover,button:focus-visible{background:#e0f2f8}button:disabled{opacity:.45;cursor:default}.muted,small{color:#50616d}.tag{color:#145c76;font-weight:650}.alert{background:#fff3d7;border-color:#d3a44c}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.steps{margin:8px 0}.danger{color:#983727}code{overflow-wrap:anywhere}label{padding:6px} .active{background:#d8edf5}p{margin:6px 0}
+</style>
+<main>
+<p class="tag">Временный прототип · модель в памяти</p>
+<h1>Проверка логики остановки</h1>
+<p>Достаточно ли модели отдельных запусков, чтобы остановить выбранный запуск с нужным подтверждением и не затронуть новый процесс с тем же PID? Все процессы здесь вымышлены.</p>
+<section><h2>Сценарии</h2><div id="tabs" class="row"></div><div id="walk"></div></section>
+<section><h2>Текущее состояние</h2><p id="notice" role="status" class="muted"></p><div id="prompt"></div><div id="runs"></div><button id="bulk">Остановить выбранные</button></section>
+<section><h2>Свободная проверка</h2><p class="muted">Смоделируйте изменения вне панели или результат попытки остановки.</p><div id="free"></div></section>
+<section><h2>Последнее действие</h2><p id="event"></p></section>
+</main>
+<script id="model">
+// Pure state transitions. A run is identified by PID and start token together.
+const initial = () => ({runs:[
+ {pid:4100,start:1,path:'D:\\projects\\atlas',ports:[3000]},
+ {pid:4200,start:2,path:'D:\\projects\\atlas',ports:[3001]},
+ {pid:4300,start:3,path:null,ports:[]}
+],next:4,selected:[],pending:null,fail:false,notice:'Исходный список получен.'});
+const key = r => `${r.pid}/${r.start}`;
+function reduce(previous, action) {
+ const s = JSON.parse(JSON.stringify(previous));
+ const live = id => s.runs.find(r=>key(r)===id);
+ const say = message => {s.notice=message;};
+ const stop = (ids,force=false) => {
+   const found=ids.map(live).filter(Boolean);
+   if (!found.length) {s.pending=null;say('Запуск уже завершён или заменён. Остановка отменена.');return;}
+   if(s.fail && !force){s.fail=false;s.pending={kind:'force',ids:found.map(key)};say('Обычное завершение не удалось. Можно подтвердить принудительное.');return;}
+   const removed=new Set(found.map(key));s.runs=s.runs.filter(r=>!removed.has(key(r)));s.selected=s.selected.filter(id=>!removed.has(id));s.pending=null;say(`Остановлено запусков: ${found.length}.`);
+ };
+ switch(action.type){
+ case 'select': if(live(action.id)) s.selected=s.selected.includes(action.id)?s.selected.filter(id=>id!==action.id):[...s.selected,action.id];say('Выбор обновлён.');break;
+ case 'stop': {const r=live(action.id);if(!r){say('Запуск уже отсутствует.');break;}if(!r.path){s.pending={kind:'unknown',ids:[action.id]};say('Нужно подтвердить остановку неизвестного проекта.');}else stop([action.id]);break;}
+ case 'bulk': if(s.selected.length){s.pending={kind:'bulk',ids:[...s.selected]};say('Проверьте выбранные запуски.');}else say('Сначала выберите запуски.');break;
+ case 'confirm': if(s.pending) stop(s.pending.ids,s.pending.kind==='force');break;
+ case 'cancel': s.pending=null;say('Остановка отменена.');break;
+ case 'fail': s.fail=!s.fail;say(s.fail?'Следующая обычная остановка завершится ошибкой.':'Ошибка отключена.');break;
+ case 'replace': {const r=live(action.id);if(r){r.start=s.next++;s.selected=s.selected.filter(id=>id!==action.id);say('Старый запуск завершился. Новый использует тот же PID.');}break;}
+ case 'new': s.runs.push({pid:5000+s.next,start:s.next++,path:'D:\\projects\\nova',ports:[]});say('Внешний запуск появился в списке.');break;
+ case 'refresh': s.selected=s.selected.filter(live);say('Список обновлён.');break;
+ }
+ return s;
+}
+</script>
+<script>
+let state=initial(),scenario=0,step=0,last='Прототип открыт.';
+const scenarios=[
+ {name:'Обычная остановка',description:'Остановите один из двух запусков atlas. Второй должен остаться.',actions:[['Остановить первый запуск',{type:'stop',id:'4100/1'}]]},
+ {name:'Неизвестный проект',description:'Остановка без пути требует подтверждения.',actions:[['Запросить остановку',{type:'stop',id:'4300/3'}],['Подтвердить',{type:'confirm'}]]},
+ {name:'Ошибка и повторный PID',description:'После ошибки старый запуск заменяется новым с тем же PID. Подтверждение не должно остановить новый.',actions:[['Смоделировать ошибку',{type:'fail'}],['Остановить первый запуск',{type:'stop',id:'4100/1'}],['Заменить запуск извне',{type:'replace',id:'4100/1'}],['Подтвердить принудительную остановку',{type:'confirm'}]]},
+ {name:'Массовая остановка',description:'Выберите два запуска и проверьте подтверждение списка.',actions:[['Выбрать первый',{type:'select',id:'4100/1'}],['Выбрать второй',{type:'select',id:'4200/2'}],['Запросить остановку',{type:'bulk'}],['Подтвердить',{type:'confirm'}]]}
+];
+const el=id=>document.getElementById(id);
+function button(label,fn,cls=''){const b=document.createElement('button');b.textContent=label;b.className=cls;b.onclick=fn;return b;}
+function para(parent,txt,tag='p'){const p=document.createElement(tag);p.textContent=txt;parent.append(p);}
+function dispatch(a,label){state=reduce(state,a);last=label;render();}
+function choose(i){scenario=i;step=0;state=initial();last='Сценарий начат заново.';render();}
+function render(){
+ const tabs=el('tabs');tabs.replaceChildren();scenarios.forEach((v,i)=>tabs.append(button(v.name,()=>choose(i),i===scenario?'active':'')));
+ const walk=el('walk');walk.replaceChildren();const sc=scenarios[scenario];para(walk,sc.description);
+ if(step<sc.actions.length){const [label,a]=sc.actions[step];walk.append(button(`${step+1}. ${label}`,()=>{step++;dispatch(a,label);}));}else para(walk,'Сценарий завершён. Проверьте состояние ниже.');
+ walk.append(button('Начать заново',()=>choose(scenario)));
+ el('notice').textContent=state.notice;el('event').textContent=last;
+ const prompt=el('prompt');prompt.replaceChildren();if(state.pending){prompt.className='alert';const p=state.pending;para(prompt,p.kind==='force'?'Подтвердить принудительную остановку?':'Подтвердить остановку?','h3');para(prompt,'Запуски (PID / время запуска): '+p.ids.join(', '));prompt.append(button('Подтвердить',()=>dispatch({type:'confirm'},'Подтверждение'),'danger'),button('Отмена',()=>dispatch({type:'cancel'},'Отмена')));}else prompt.className='';
+ const runs=el('runs');runs.replaceChildren();const groups=new Map();state.runs.forEach(r=>{const path=r.path||`unknown-${key(r)}`;if(!groups.has(path))groups.set(path,[]);groups.get(path).push(r);});
+ if(!groups.size)para(runs,'Запусков нет.');
+ for(const [path,items] of groups){const group=document.createElement('article');para(group,path.startsWith('unknown-')?'Неизвестный проект':path,'h3');for(const r of items){const row=document.createElement('div');row.className='row';const label=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.checked=state.selected.includes(key(r));check.onchange=()=>dispatch({type:'select',id:key(r)},'Изменён выбор');label.append(check,` PID ${r.pid} · запуск ${r.start} · порты ${r.ports.join(', ')||'неизвестны'}`);row.append(label,button('Остановить',()=>dispatch({type:'stop',id:key(r)},'Запрос остановки')));group.append(row);}runs.append(group);}
+ el('bulk').disabled=!state.selected.length;
+ const free=el('free');free.replaceChildren();for(const [label,a] of [['Обновить',{type:'refresh'}],['Внешний запуск',{type:'new'}],[state.fail?'Отключить ошибку':'Ошибка обычной остановки',{type:'fail'}]])free.append(button(label,()=>dispatch(a,label)));
+ for(const r of state.runs){const label=`Заменить PID ${r.pid} извне`;free.append(button(label,()=>dispatch({type:'replace',id:key(r)},label)));}
+}
+render();
+</script>
+</html>
