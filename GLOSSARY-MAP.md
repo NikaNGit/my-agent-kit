@@ -4,4 +4,4 @@ Each case has its own `GLOSSARY.md` in its case folder. Add a link and a short d
 
 ## Cases
 
-No case glossaries have been registered yet.
+- [Панель локальных проектов](./cases/process-panel/GLOSSARY.md) — локальные проекты и их запуски.
