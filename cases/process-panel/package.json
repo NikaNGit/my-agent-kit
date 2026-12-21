@@ -5,8 +5,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "test:windows": "npm run build && node --test test/windows-discovery.test.mjs",
     "start": "npm run build && node dist/main.js",
-    "test": "npm run build && node --test test/panel.test.mjs"
+    "test": "npm run build && node --test test/panel.test.mjs test/windows-discovery.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^18.19.0",

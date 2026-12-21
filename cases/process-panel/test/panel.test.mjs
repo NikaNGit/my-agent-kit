@@ -2,9 +2,73 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPanelServer } from '../dist/server.js';
 import { reportRun } from '../reporter.mjs';
+import { parseNpmDevCommand } from '../dist/discovery.js';
+
+test('npm dev commands accept arguments and reject other scripts', () => {
+  const npm = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js"';
+  assert.deepEqual(parseNpmDevCommand(`${npm} run dev -- --port 5173`), { path: null });
+  assert.deepEqual(parseNpmDevCommand(`${npm} --prefix "D:\\work\\demo" run dev`), { path: 'D:\\work\\demo' });
+  assert.deepEqual(parseNpmDevCommand(`${npm} --silent --prefix="D:\\work folder" run dev`), { path: 'D:\\work folder' });
+  assert.deepEqual(parseNpmDevCommand(`${npm} --workspace demo run dev`), { path: null });
+  assert.equal(parseNpmDevCommand(`${npm} run build`), null);
+  assert.equal(parseNpmDevCommand('node server.js run dev'), null);
+});
+
+test('a reported child enriches its npm run without duplicating it', async (t) => {
+  const server = createPanelServer({ discoverRuns: async () => [{
+    id: 'npm', path: null, name: null, pid: 10, startedAt: '2026-12-01T10:00:00.000Z',
+    ports: [], source: 'windows',
+    members: [{ pid: 20, startedAt: '2026-12-01T10:00:01.000Z' }]
+  }] });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  await fetch(`${base}/api/runs`, { method: 'POST', body: JSON.stringify({
+    id: 'report', path: 'D:\\work\\demo', name: 'Demo', pid: 20,
+    startedAt: '2026-12-01T10:00:01.000Z', ports: [5173]
+  }) });
+  const groups = await (await fetch(`${base}/api/runs`)).json();
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].path, 'D:\\work\\demo');
+  assert.equal(groups[0].runs[0].pid, 10);
+  assert.deepEqual(groups[0].runs[0].ports, [5173]);
+  assert.equal(groups[0].runs[0].members, undefined);
+});
+
+test('nested npm runs associate reports with the closest npm parent', async (t) => {
+  const time = '2026-12-01T10:00:00.000Z';
+  const members = [10, 20, 30].map(pid => ({ pid, startedAt: time }));
+  const server = createPanelServer({ discoverRuns: async () => [
+    { id: 'outer', path: null, name: null, pid: 10, startedAt: time, ports: [], source: 'windows', members },
+    { id: 'inner', path: null, name: null, pid: 20, startedAt: time, ports: [], source: 'windows', members: members.slice(1) }
+  ] });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  await fetch(`${base}/api/runs`, { method: 'POST', body: JSON.stringify({
+    id: 'child', path: 'D:\\work\\inner', name: 'Inner', pid: 30, startedAt: time, ports: [5173]
+  }) });
+  const groups = await (await fetch(`${base}/api/runs`)).json();
+  assert.equal(groups.find(group => group.path === 'D:\\work\\inner').runs[0].pid, 20);
+});
+
+test('discovered runs appear in the HTTP list without registration', async (t) => {
+  const server = createPanelServer({
+    discoverRuns: async () => [{
+      id: 'windows:42:2026', path: null, name: null, pid: 42,
+      startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows'
+    }]
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const groups = await (await fetch(`http://127.0.0.1:${server.address().port}/api/runs`)).json();
+  assert.equal(groups[0].path, null);
+  assert.equal(groups[0].runs[0].pid, 42);
+  assert.equal(groups[0].runs[0].source, 'windows');
+});
 
 test('HTTP API groups reported runs by project and removes a withdrawn run', async (t) => {
-  const server = createPanelServer();
+  const server = createPanelServer({ discoverRuns: async () => [] });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -23,7 +87,7 @@ test('HTTP API groups reported runs by project and removes a withdrawn run', asy
 });
 
 test('the reporter publishes and withdraws its own run', async (t) => {
-  const server = createPanelServer();
+  const server = createPanelServer({ discoverRuns: async () => [] });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const panelUrl = `http://127.0.0.1:${server.address().port}`;
@@ -41,7 +105,7 @@ test('the reporter publishes and withdraws its own run', async (t) => {
 });
 
 test('the panel serves its interface and rejects invalid reports', async (t) => {
-  const server = createPanelServer();
+  const server = createPanelServer({ discoverRuns: async () => [] });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -57,7 +121,7 @@ test('the panel serves its interface and rejects invalid reports', async (t) => 
 });
 
 test('equivalent Windows paths share a project group', async (t) => {
-  const server = createPanelServer();
+  const server = createPanelServer({ discoverRuns: async () => [] });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;

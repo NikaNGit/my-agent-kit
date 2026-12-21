@@ -22,6 +22,7 @@ function render(groups) {
       row.append(element('strong', `PID ${run.pid}`));
       row.append(element('span', `Запущен: ${started}`));
       row.append(element('span', `Порты: ${run.ports.length ? run.ports.join(', ') : 'неизвестны'}`));
+      row.append(element('span', run.source === 'windows' ? 'Источник: Windows' : 'Источник: проект'));
       card.append(row);
     }
     projects.append(card);
@@ -37,7 +38,9 @@ async function update() {
     if (!response.ok) throw new Error();
     const groups = await response.json();
     render(groups);
-    status.textContent = groups.length ? `Обновлено в ${new Date().toLocaleTimeString('ru-RU')}` : 'Нет зарегистрированных запусков.';
+    const discovery = response.headers.get('x-discovery-status');
+    const message = groups.length ? `Обновлено в ${new Date().toLocaleTimeString('ru-RU')}` : 'Запуски не найдены.';
+    status.textContent = discovery === 'unavailable' ? `${message} Поиск Windows недоступен.` : message;
   } catch {
     status.textContent = 'Не удалось обновить список. Повторим через 5 секунд.';
   } finally {

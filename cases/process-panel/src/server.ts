@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, win32 } from 'node:path';
+import { discoverWindowsRuns } from './discovery.js';
 
 type Run = {
   id: string;
@@ -9,6 +10,8 @@ type Run = {
   pid: number;
   startedAt: string | null;
   ports: number[];
+  source?: 'windows' | 'report';
+  members?: { pid: number; startedAt: string }[];
 };
 
 const assets = new Map([
@@ -29,6 +32,13 @@ function projectKey(path: string) {
     : resolve(path);
 }
 
+function includesProcess(run: Run, pid: number, startedAt: string | null) {
+  if (!startedAt) return false;
+  const members = run.members ?? (run.startedAt ? [{ pid: run.pid, startedAt: run.startedAt }] : []);
+  return members.some(member => member.pid === pid &&
+    Math.abs(Date.parse(member.startedAt) - Date.parse(startedAt)) < 1000);
+}
+
 async function readReport(request: IncomingMessage): Promise<Run> {
   let body = '';
   for await (const chunk of request) {
@@ -46,12 +56,23 @@ async function readReport(request: IncomingMessage): Promise<Run> {
   }
   return {
     id: data.id, path: data.path ?? null, name: data.name ?? null, pid: data.pid,
-    startedAt: data.startedAt ?? null, ports: [...new Set<number>(data.ports)]
+    startedAt: data.startedAt ?? null, ports: [...new Set<number>(data.ports)], source: 'report'
   };
 }
 
-export function createPanelServer() {
+export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
+  discoverRuns?: () => Promise<Run[]>;
+} = {}) {
   const runs = new Map<string, { run: Run; seenAt: number }>();
+  let discovery: Promise<Run[]> | undefined;
+  let discoveryAt = 0;
+  function discover() {
+    if (!discovery || Date.now() - discoveryAt > 3000) {
+      discoveryAt = Date.now();
+      discovery = discoverRuns();
+    }
+    return discovery;
+  }
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -64,10 +85,48 @@ export function createPanelServer() {
         return;
       }
       if (path === '/api/runs' && request.method === 'GET') {
+        let found: Run[] = [];
+        try {
+          found = await discover();
+          response.setHeader('x-discovery-status', process.platform === 'win32' ? 'ok' : 'unsupported');
+        } catch {
+          response.setHeader('x-discovery-status', 'unavailable');
+        }
         const groups = new Map<string, { path: string | null; name: string | null; runs: Run[] }>();
+        const reported: Run[] = [];
         for (const [id, entry] of runs) {
           if (Date.now() - entry.seenAt > 15000) { runs.delete(id); continue; }
-          const run = entry.run;
+          reported.push(entry.run);
+        }
+        const assignments = new Map<Run, Run[]>();
+        const unmatched: Run[] = [];
+        for (const report of reported) {
+          let closest: Run | undefined;
+          for (const candidate of found) {
+            if (includesProcess(candidate, report.pid, report.startedAt) &&
+                (!closest || includesProcess(closest, candidate.pid, candidate.startedAt))) {
+              closest = candidate;
+            }
+          }
+          if (!closest) { unmatched.push(report); continue; }
+          const related = assignments.get(closest) ?? [];
+          related.push(report);
+          assignments.set(closest, related);
+        }
+        const active: Run[] = [];
+        for (const foundRun of found) {
+          const { members: _members, ...run } = foundRun;
+          const related = assignments.get(foundRun) ?? [];
+          active.push({
+            ...run,
+            path: related.find(report => report.path)?.path ?? run.path,
+            name: related.find(report => report.name)?.name ?? run.name,
+            ports: [...new Set([...run.ports, ...related.flatMap(report => report.ports)])]
+          });
+        }
+        active.push(...unmatched);
+        for (const run of active) {
+          const id = run.id;
           const key = run.path ? projectKey(run.path) : `unknown:${id}`;
           const group = groups.get(key) ?? { path: run.path, name: run.name, runs: [] };
           group.runs.push(run);
