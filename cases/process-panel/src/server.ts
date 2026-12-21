@@ -11,6 +11,7 @@ type Run = {
   startedAt: string | null;
   ports: number[];
   source?: 'windows' | 'report';
+  members?: { pid: number; startedAt: string }[];
 };
 
 const assets = new Map([
@@ -29,6 +30,13 @@ function projectKey(path: string) {
   return process.platform === 'win32' || windowsPath
     ? win32.resolve(path).toLowerCase()
     : resolve(path);
+}
+
+function includesProcess(run: Run, pid: number, startedAt: string | null) {
+  if (!startedAt) return false;
+  const members = run.members ?? (run.startedAt ? [{ pid: run.pid, startedAt: run.startedAt }] : []);
+  return members.some(member => member.pid === pid &&
+    Math.abs(Date.parse(member.startedAt) - Date.parse(startedAt)) < 1000);
 }
 
 async function readReport(request: IncomingMessage): Promise<Run> {
@@ -85,13 +93,38 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
           response.setHeader('x-discovery-status', 'unavailable');
         }
         const groups = new Map<string, { path: string | null; name: string | null; runs: Run[] }>();
-        const active: Run[] = [];
+        const reported: Run[] = [];
         for (const [id, entry] of runs) {
           if (Date.now() - entry.seenAt > 15000) { runs.delete(id); continue; }
-          active.push(entry.run);
+          reported.push(entry.run);
         }
-        const reportedPids = new Set(active.map(run => run.pid));
-        active.push(...found.filter(run => !reportedPids.has(run.pid)));
+        const assignments = new Map<Run, Run[]>();
+        const unmatched: Run[] = [];
+        for (const report of reported) {
+          let closest: Run | undefined;
+          for (const candidate of found) {
+            if (includesProcess(candidate, report.pid, report.startedAt) &&
+                (!closest || includesProcess(closest, candidate.pid, candidate.startedAt))) {
+              closest = candidate;
+            }
+          }
+          if (!closest) { unmatched.push(report); continue; }
+          const related = assignments.get(closest) ?? [];
+          related.push(report);
+          assignments.set(closest, related);
+        }
+        const active: Run[] = [];
+        for (const foundRun of found) {
+          const { members: _members, ...run } = foundRun;
+          const related = assignments.get(foundRun) ?? [];
+          active.push({
+            ...run,
+            path: related.find(report => report.path)?.path ?? run.path,
+            name: related.find(report => report.name)?.name ?? run.name,
+            ports: [...new Set([...run.ports, ...related.flatMap(report => report.ports)])]
+          });
+        }
+        active.push(...unmatched);
         for (const run of active) {
           const id = run.id;
           const key = run.path ? projectKey(run.path) : `unknown:${id}`;

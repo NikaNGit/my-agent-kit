@@ -14,19 +14,28 @@ export type DiscoveredRun = {
   startedAt: string | null;
   ports: number[];
   source: 'windows';
+  members?: { pid: number; startedAt: string }[];
 };
 
 // npm on Windows normally invokes node with npm-cli.js as its first argument.
 export function parseNpmDevCommand(commandLine: string): { path: string | null } | null {
-  const args = Array.from(commandLine.matchAll(/"([^"]*)"|([^\s"]+)/g), match => match[1] ?? match[2]);
+  const args = Array.from(commandLine.matchAll(/(?:[^\s"]+|"[^"]*")+/g), match => match[0].replace(/"/g, ''));
   if (args.length < 4 || win32.basename(args[1]).toLowerCase() !== 'npm-cli.js') return null;
   const scriptArgs = args.slice(2);
   let prefix: string | null = null;
+  let workspace = false;
   let index = 0;
   while (index < scriptArgs.length && scriptArgs[index] !== 'run' && scriptArgs[index] !== 'run-script') {
     const arg = scriptArgs[index++];
     if (arg === '--prefix' && index < scriptArgs.length) prefix = scriptArgs[index++];
     else if (arg.startsWith('--prefix=')) prefix = arg.slice('--prefix='.length);
+    else if (['--silent', '-s', '--verbose', '--quiet', '--no-progress'].includes(arg)) continue;
+    else if ((arg === '--workspace' || arg === '-w' || arg === '--loglevel') && index < scriptArgs.length) {
+      if (arg !== '--loglevel') workspace = true;
+      index++;
+    }
+    else if (arg.startsWith('--workspace=')) workspace = true;
+    else if (arg.startsWith('--loglevel=')) continue;
     else return null;
   }
   if (index >= scriptArgs.length || scriptArgs[index + 1] !== 'dev') return null;
@@ -37,7 +46,8 @@ export function parseNpmDevCommand(commandLine: string): { path: string | null }
       return { path: null };
     }
   }
-  return { path: prefix && win32.isAbsolute(prefix) ? win32.resolve(prefix) : null };
+  const absolutePrefix = prefix && (/^[a-z]:[\\/]/i.test(prefix) || prefix.startsWith('\\\\'));
+  return { path: !workspace && absolutePrefix ? win32.resolve(prefix!) : null };
 }
 
 export async function discoverWindowsRuns(): Promise<DiscoveredRun[]> {
@@ -48,6 +58,7 @@ export async function discoverWindowsRuns(): Promise<DiscoveredRun[]> {
   });
   const entries = JSON.parse(stdout.replace(/^\uFEFF/, '')) as Array<{
     pid: number; startedAt: string; commandLine: string;
+    members?: { pid: number; startedAt: string }[];
   }>;
   const runs: DiscoveredRun[] = [];
   for (const entry of entries) {
@@ -66,7 +77,7 @@ export async function discoverWindowsRuns(): Promise<DiscoveredRun[]> {
     }
     runs.push({
       id: `windows:${entry.pid}:${entry.startedAt}`, path, name, pid: entry.pid,
-      startedAt: entry.startedAt, ports: [], source: 'windows'
+      startedAt: entry.startedAt, ports: [], source: 'windows', members: entry.members
     });
   }
   return runs;

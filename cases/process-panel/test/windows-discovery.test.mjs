@@ -4,10 +4,11 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createPanelServer } from '../dist/server.js';
+import { discoverWindowsRuns } from '../dist/discovery.js';
 
 test('Windows finds an existing npm dev run without a reporter', {
   skip: process.platform !== 'win32' || !process.env.npm_execpath,
-  timeout: 30000
+  timeout: 60000
 }, async (t) => {
   const cwd = fileURLToPath(new URL('./fixtures/unregistered/', import.meta.url));
   const child = spawn(process.execPath, [process.env.npm_execpath, 'run', 'dev', '--', '--example'], {
@@ -17,8 +18,13 @@ test('Windows finds an existing npm dev run without a reporter', {
     child.stdin.end();
     if (child.exitCode === null) await once(child, 'exit');
   });
-  await new Promise((resolve, reject) => {
-    child.stdout.on('data', data => { if (String(data).includes('fixture ready')) resolve(); });
+  const ready = await new Promise((resolve, reject) => {
+    let output = '';
+    child.stdout.on('data', data => {
+      output += String(data);
+      const match = output.match(/fixture ready (\d+) (\S+)/);
+      if (match) resolve({ pid: Number(match[1]), startedAt: match[2] });
+    });
     child.once('error', reject);
     child.once('exit', code => reject(new Error(`Fixture exited: ${code}`)));
   });
@@ -32,4 +38,19 @@ test('Windows finds an existing npm dev run without a reporter', {
   assert.equal(run?.source, 'windows');
   assert.equal(run.path, null);
   assert.deepEqual(run.ports, []);
+  const found = (await discoverWindowsRuns()).find(item => item.pid === child.pid);
+  const member = found?.members?.find(item => item.pid === ready.pid);
+  assert.ok(member, `Fixture child ${ready.pid} missing from ${JSON.stringify(found?.members)}`);
+  assert.ok(Math.abs(Date.parse(member.startedAt) - Date.parse(ready.startedAt)) < 1000,
+    `Fixture timestamps differ: ${member.startedAt} / ${ready.startedAt}`);
+  await fetch(`http://127.0.0.1:${server.address().port}/api/runs`, {
+    method: 'POST', body: JSON.stringify({
+      id: 'fixture-report', path: cwd, name: 'Fixture', ...ready, ports: [5173]
+    })
+  });
+  const updated = await (await fetch(`http://127.0.0.1:${server.address().port}/api/runs`)).json();
+  const group = updated.find(item => item.path === cwd);
+  assert.equal(group?.runs[0].pid, child.pid);
+  assert.deepEqual(group?.runs[0].ports, [5173]);
+  assert.equal(updated.flatMap(item => item.runs).filter(item => item.pid === ready.pid).length, 0);
 });
