@@ -1,0 +1,7 @@
+{
+  "name": "unregistered-example",
+  "private": true,
+  "scripts": {
+    "dev": "node dev.cjs"
+  }
+}

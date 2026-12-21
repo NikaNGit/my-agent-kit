@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, win32 } from 'node:path';
+import { discoverWindowsRuns } from './discovery.js';
 
 type Run = {
   id: string;
@@ -9,6 +10,7 @@ type Run = {
   pid: number;
   startedAt: string | null;
   ports: number[];
+  source?: 'windows' | 'report';
 };
 
 const assets = new Map([
@@ -46,12 +48,23 @@ async function readReport(request: IncomingMessage): Promise<Run> {
   }
   return {
     id: data.id, path: data.path ?? null, name: data.name ?? null, pid: data.pid,
-    startedAt: data.startedAt ?? null, ports: [...new Set<number>(data.ports)]
+    startedAt: data.startedAt ?? null, ports: [...new Set<number>(data.ports)], source: 'report'
   };
 }
 
-export function createPanelServer() {
+export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
+  discoverRuns?: () => Promise<Run[]>;
+} = {}) {
   const runs = new Map<string, { run: Run; seenAt: number }>();
+  let discovery: Promise<Run[]> | undefined;
+  let discoveryAt = 0;
+  function discover() {
+    if (!discovery || Date.now() - discoveryAt > 3000) {
+      discoveryAt = Date.now();
+      discovery = discoverRuns();
+    }
+    return discovery;
+  }
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -64,10 +77,23 @@ export function createPanelServer() {
         return;
       }
       if (path === '/api/runs' && request.method === 'GET') {
+        let found: Run[] = [];
+        try {
+          found = await discover();
+          response.setHeader('x-discovery-status', process.platform === 'win32' ? 'ok' : 'unsupported');
+        } catch {
+          response.setHeader('x-discovery-status', 'unavailable');
+        }
         const groups = new Map<string, { path: string | null; name: string | null; runs: Run[] }>();
+        const active: Run[] = [];
         for (const [id, entry] of runs) {
           if (Date.now() - entry.seenAt > 15000) { runs.delete(id); continue; }
-          const run = entry.run;
+          active.push(entry.run);
+        }
+        const reportedPids = new Set(active.map(run => run.pid));
+        active.push(...found.filter(run => !reportedPids.has(run.pid)));
+        for (const run of active) {
+          const id = run.id;
           const key = run.path ? projectKey(run.path) : `unknown:${id}`;
           const group = groups.get(key) ?? { path: run.path, name: run.name, runs: [] };
           group.runs.push(run);
