@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Панель локальных проектов</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>Локальные проекты</h1><p>Работающие запуски, сообщившие о себе панели.</p></div>
+      <button id="refresh" type="button">Обновить</button>
+    </header>
+    <p id="status" role="status" aria-live="polite">Загрузка…</p>
+    <section id="projects" aria-label="Проекты"></section>
+  </main>
+</body>
+</html>

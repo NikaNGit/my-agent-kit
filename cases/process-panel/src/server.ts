@@ -1,0 +1,90 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, win32 } from 'node:path';
+
+type Run = {
+  id: string;
+  path: string | null;
+  name: string | null;
+  pid: number;
+  startedAt: string | null;
+  ports: number[];
+};
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']]
+]);
+
+function json(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(value));
+}
+
+async function readReport(request: IncomingMessage): Promise<Run> {
+  let body = '';
+  for await (const chunk of request) {
+    body += String(chunk);
+    if (body.length > 8192) throw new Error('Слишком большой отчёт');
+  }
+  const data = JSON.parse(body);
+  if (!data || typeof data.id !== 'string' || !/^[\w-]{1,100}$/.test(data.id) ||
+      !Number.isSafeInteger(data.pid) || data.pid <= 0 ||
+      (data.path != null && (typeof data.path !== 'string' || !(isAbsolute(data.path) || win32.isAbsolute(data.path)))) ||
+      (data.name != null && typeof data.name !== 'string') ||
+      (data.startedAt != null && (typeof data.startedAt !== 'string' || !Number.isFinite(Date.parse(data.startedAt)))) ||
+      !Array.isArray(data.ports) || data.ports.some((port: unknown) => !Number.isInteger(port) || Number(port) < 1 || Number(port) > 65535)) {
+    throw new Error('Некорректный отчёт');
+  }
+  return {
+    id: data.id, path: data.path ?? null, name: data.name ?? null, pid: data.pid,
+    startedAt: data.startedAt ?? null, ports: [...new Set<number>(data.ports)]
+  };
+}
+
+export function createPanelServer() {
+  const runs = new Map<string, { run: Run; seenAt: number }>();
+  return createServer(async (request, response) => {
+    try {
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (path === '/api/runs' && request.method === 'POST') {
+        let run: Run;
+        try { run = await readReport(request); }
+        catch { json(response, 400, { error: 'Некорректный отчёт' }); return; }
+        runs.set(run.id, { run, seenAt: Date.now() });
+        json(response, 200, { ok: true });
+        return;
+      }
+      if (path === '/api/runs' && request.method === 'GET') {
+        const groups = new Map<string, { path: string | null; name: string | null; runs: Run[] }>();
+        for (const [id, entry] of runs) {
+          if (Date.now() - entry.seenAt > 15000) { runs.delete(id); continue; }
+          const run = entry.run;
+          const key = run.path ? run.path.toLowerCase() : `unknown:${id}`;
+          const group = groups.get(key) ?? { path: run.path, name: run.name, runs: [] };
+          group.runs.push(run);
+          groups.set(key, group);
+        }
+        json(response, 200, [...groups.values()]);
+        return;
+      }
+      if (path.startsWith('/api/runs/') && request.method === 'DELETE') {
+        runs.delete(path.slice('/api/runs/'.length));
+        response.writeHead(204).end();
+        return;
+      }
+      const asset = assets.get(path);
+      if (request.method === 'GET' && asset) {
+        const content = await readFile(new URL(`../public/${asset[0]}`, import.meta.url));
+        response.writeHead(200, { 'content-type': asset[1] });
+        response.end(content);
+        return;
+      }
+      json(response, 404, { error: 'Страница не найдена' });
+    } catch {
+      if (!response.headersSent) json(response, 500, { error: 'Ошибка сервера' });
+      else response.end();
+    }
+  });
+}
