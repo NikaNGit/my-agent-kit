@@ -6,6 +6,7 @@ This Agent Kit is a shared harness for projects. The root contains shared skills
 
 - For shared skills, read the relevant `SKILL.md` under `.agents/skills/`.
 - For repository workflow configuration, read the relevant file in `docs/agents/`.
+- Before implementation, read [docs/agents/implementation.md](docs/agents/implementation.md).
 - For the process panel case, follow [cases/process-panel/AGENTS.md](cases/process-panel/AGENTS.md).
 
 ## Agent skills
