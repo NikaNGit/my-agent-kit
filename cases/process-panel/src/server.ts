@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, win32 } from 'node:path';
+import { isAbsolute, resolve, win32 } from 'node:path';
 
 type Run = {
   id: string;
@@ -20,6 +20,13 @@ const assets = new Map([
 function json(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   response.end(JSON.stringify(value));
+}
+
+function projectKey(path: string) {
+  const windowsPath = /^[a-z]:[\\/]/i.test(path) || path.startsWith('\\\\');
+  return process.platform === 'win32' || windowsPath
+    ? win32.resolve(path).toLowerCase()
+    : resolve(path);
 }
 
 async function readReport(request: IncomingMessage): Promise<Run> {
@@ -61,7 +68,7 @@ export function createPanelServer() {
         for (const [id, entry] of runs) {
           if (Date.now() - entry.seenAt > 15000) { runs.delete(id); continue; }
           const run = entry.run;
-          const key = run.path ? run.path.toLowerCase() : `unknown:${id}`;
+          const key = run.path ? projectKey(run.path) : `unknown:${id}`;
           const group = groups.get(key) ?? { path: run.path, name: run.name, runs: [] };
           group.runs.push(run);
           groups.set(key, group);

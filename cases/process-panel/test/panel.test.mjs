@@ -55,3 +55,18 @@ test('the panel serves its interface and rejects invalid reports', async (t) => 
   });
   assert.equal(invalid.status, 400);
 });
+
+test('equivalent Windows paths share a project group', async (t) => {
+  const server = createPanelServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const [id, path] of [['a', 'D:\\Work\\Demo'], ['b', 'd:/work/demo/']]) {
+    const response = await fetch(`${base}/api/runs`, {
+      method: 'POST', body: JSON.stringify({ id, path, pid: 1, ports: [] })
+    });
+    assert.equal(response.status, 200);
+  }
+  const groups = await (await fetch(`${base}/api/runs`)).json();
+  assert.equal(groups.length, 1);
+});
