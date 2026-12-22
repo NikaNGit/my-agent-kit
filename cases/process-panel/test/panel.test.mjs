@@ -4,6 +4,25 @@ import { createPanelServer } from '../dist/server.js';
 import { reportRun } from '../reporter.mjs';
 import { parseNpmDevCommand } from '../dist/discovery.js';
 
+test('stopping one known run retains its status and leaves a new run independent', async (t) => {
+  const first = { id: 'first', path: 'D:\\work\\demo', name: 'Demo', pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [5173], source: 'windows' };
+  const next = { ...first, id: 'next', startedAt: '2026-12-01T11:00:00.000Z' };
+  let discovered = [first];
+  const stopped = [];
+  const server = createPanelServer({ discoverRuns: async () => discovered,
+    stopRun: async run => { stopped.push(run.id); discovered = []; } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/api/runs/first/stop`, { method: 'POST' })).status, 200);
+  discovered = [next];
+  const groups = await (await fetch(`${base}/api/runs`)).json();
+  assert.deepEqual(groups[0].runs.map(run => [run.id, run.status ?? 'running']),
+    [['next', 'running'], ['first', 'stopped']]);
+  assert.deepEqual(stopped, ['first']);
+});
+
 test('npm dev commands accept arguments and reject other scripts', () => {
   const npm = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js"';
   assert.deepEqual(parseNpmDevCommand(`${npm} run dev -- --port 5173`), { path: null });

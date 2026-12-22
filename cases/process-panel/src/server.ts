@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, win32 } from 'node:path';
 import { discoverWindowsRuns } from './discovery.js';
+import { stopWindowsRun } from './stop.js';
 
 type Run = {
   id: string;
@@ -11,6 +12,7 @@ type Run = {
   startedAt: string | null;
   ports: number[];
   source?: 'windows' | 'report';
+  status?: 'running' | 'stopped';
   members?: { pid: number; startedAt: string }[];
 };
 
@@ -60,10 +62,13 @@ async function readReport(request: IncomingMessage): Promise<Run> {
   };
 }
 
-export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
+export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun = stopWindowsRun }: {
   discoverRuns?: () => Promise<Run[]>;
+  stopRun?: (run: Run) => Promise<void>;
 } = {}) {
   const runs = new Map<string, { run: Run; seenAt: number }>();
+  const stopped = new Map<string, Run>();
+  const stopping = new Set<string>();
   let discovery: Promise<Run[]> | undefined;
   let discoveryAt = 0;
   function discover() {
@@ -76,6 +81,28 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      const stopMatch = /^\/api\/runs\/([^/]+)\/stop$/.exec(path);
+      if (stopMatch && request.method === 'POST') {
+        const id = decodeURIComponent(stopMatch[1]);
+        if (stopping.has(id) || stopped.has(id)) { json(response, 409, { error: 'Запуск уже остановлен или останавливается' }); return; }
+        stopping.add(id);
+        try {
+          const run = (await discoverRuns()).find(item => item.id === id);
+          const reportedPath = run && [...runs.values()].find(entry =>
+            Date.now() - entry.seenAt <= 15000 && entry.run.path &&
+            includesProcess(run, entry.run.pid, entry.run.startedAt))?.run.path;
+          if (!run || !(run.path || reportedPath) || !run.startedAt || run.source !== 'windows') {
+            json(response, 409, { error: 'Известный запуск не найден' }); return;
+          }
+          await stopRun(run);
+          const { members: _members, ...record } = run;
+          stopped.set(id, { ...record, path: reportedPath || record.path, status: 'stopped' });
+          json(response, 200, { status: 'stopped' });
+        } catch (error) {
+          json(response, 409, { error: error instanceof Error ? error.message : 'Не удалось остановить запуск' });
+        } finally { stopping.delete(id); }
+        return;
+      }
       if (path === '/api/runs' && request.method === 'POST') {
         let run: Run;
         try { run = await readReport(request); }
@@ -125,7 +152,7 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns }: {
           });
         }
         active.push(...unmatched);
-        for (const run of active) {
+        for (const run of [...active.filter(item => !stopped.has(item.id)), ...stopped.values()]) {
           const id = run.id;
           const key = run.path ? projectKey(run.path) : `unknown:${id}`;
           const group = groups.get(key) ?? { path: run.path, name: run.name, runs: [] };

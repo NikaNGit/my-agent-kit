@@ -20,9 +20,28 @@ function render(groups) {
       const row = element('div', undefined, 'run');
       const started = run.startedAt ? new Date(run.startedAt).toLocaleString('ru-RU') : 'неизвестно';
       row.append(element('strong', `PID ${run.pid}`));
+      row.append(element('span', run.status === 'stopped' ? 'Остановлен' : 'Работает'));
       row.append(element('span', `Запущен: ${started}`));
       row.append(element('span', `Порты: ${run.ports.length ? run.ports.join(', ') : 'неизвестны'}`));
       row.append(element('span', run.source === 'windows' ? 'Источник: Windows' : 'Источник: проект'));
+      if (run.status !== 'stopped' && group.path && run.source === 'windows') {
+        const stop = element('button', 'Остановить');
+        stop.type = 'button';
+        const error = element('span');
+        error.setAttribute('role', 'alert');
+        stop.addEventListener('click', async () => {
+          stop.disabled = true;
+          try {
+            const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/stop`, { method: 'POST' });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error);
+            await update();
+          } catch (failure) {
+            error.textContent = failure.message || 'Не удалось остановить запуск';
+          } finally { stop.disabled = false; }
+        });
+        row.append(stop, error);
+      }
       card.append(row);
     }
     projects.append(card);
