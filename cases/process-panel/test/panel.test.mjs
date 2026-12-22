@@ -3,6 +3,47 @@ import assert from 'node:assert/strict';
 import { createPanelServer } from '../dist/server.js';
 import { reportRun } from '../reporter.mjs';
 import { parseNpmDevCommand } from '../dist/discovery.js';
+import { StopError } from '../dist/stop.js';
+
+test('force stop requires a prior Windows refusal and explicit confirmation', async (t) => {
+  const run = { id: 'first', path: 'D:\\work\\demo', name: 'Demo', pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  let discovered = [run];
+  const attempts = [];
+  const server = createPanelServer({ discoverRuns: async () => discovered,
+    stopRun: async (item, force) => {
+      attempts.push([item.id, force]);
+      if (!force) throw new StopError('Windows требует /F', true);
+      discovered = [];
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs/first/stop`;
+  const force = confirmed => fetch(`${base}/force`, { method: 'POST', body: JSON.stringify({ confirmed }) });
+  assert.equal((await force(true)).status, 409);
+  const refusal = await fetch(base, { method: 'POST' });
+  assert.equal(refusal.status, 409);
+  assert.equal((await refusal.json()).requiresForce, true);
+  assert.equal((await force(false)).status, 400);
+  assert.equal((await force(true)).status, 200);
+  assert.equal((await force(true)).status, 409);
+  const groups = await (await fetch(base.replace('/first/stop', ''))).json();
+  assert.equal(groups[0].runs[0].status, 'stopped');
+  assert.deepEqual(attempts, [['first', false], ['first', true]]);
+});
+
+test('other stop errors do not enable force stop', async (t) => {
+  const run = { id: 'first', path: 'D:\\work\\demo', pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  const server = createPanelServer({ discoverRuns: async () => [run],
+    stopRun: async () => { throw new StopError('Запуск изменился'); } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs/first/stop`;
+  const response = await fetch(base, { method: 'POST' });
+  assert.deepEqual(await response.json(), { error: 'Запуск изменился', requiresForce: false });
+  assert.equal((await fetch(`${base}/force`, { method: 'POST', body: '{"confirmed":true}' })).status, 409);
+});
 
 test('stopping one known run retains its status and leaves a new run independent', async (t) => {
   const first = { id: 'first', path: 'D:\\work\\demo', name: 'Demo', pid: 42,

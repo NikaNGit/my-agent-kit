@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, win32 } from 'node:path';
 import { discoverWindowsRuns } from './discovery.js';
-import { stopWindowsRun } from './stop.js';
+import { StopError, stopWindowsRun } from './stop.js';
 
 type Run = {
   id: string;
@@ -64,11 +64,12 @@ async function readReport(request: IncomingMessage): Promise<Run> {
 
 export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun = stopWindowsRun }: {
   discoverRuns?: () => Promise<Run[]>;
-  stopRun?: (run: Run) => Promise<void>;
+  stopRun?: (run: Run, force?: boolean) => Promise<void>;
 } = {}) {
   const runs = new Map<string, { run: Run; seenAt: number }>();
   const stopped = new Map<string, Run>();
   const stopping = new Set<string>();
+  const forceEligible = new Set<string>();
   let discovery: Promise<Run[]> | undefined;
   let discoveryAt = 0;
   function discover() {
@@ -81,11 +82,24 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-      const stopMatch = /^\/api\/runs\/([^/]+)\/stop$/.exec(path);
+      const stopMatch = /^\/api\/runs\/([^/]+)\/stop(\/force)?$/.exec(path);
       if (stopMatch && request.method === 'POST') {
         const id = decodeURIComponent(stopMatch[1]);
+        const force = Boolean(stopMatch[2]);
+        if (force) {
+          let body = '';
+          for await (const chunk of request) {
+            body += String(chunk);
+            if (body.length > 1024) break;
+          }
+          let confirmed = false;
+          try { confirmed = body.length <= 1024 && JSON.parse(body)?.confirmed === true; } catch { /* Invalid confirmation. */ }
+          if (!confirmed) { json(response, 400, { error: 'Нужно подтвердить принудительную остановку' }); return; }
+          if (!forceEligible.has(id)) { json(response, 409, { error: 'Нет подтверждённого отказа обычной остановки' }); return; }
+        }
         if (stopping.has(id) || stopped.has(id)) { json(response, 409, { error: 'Запуск уже остановлен или останавливается' }); return; }
         stopping.add(id);
+        forceEligible.delete(id);
         try {
           const run = (await discoverRuns()).find(item => item.id === id);
           const reportedPath = run && [...runs.values()].find(entry =>
@@ -94,12 +108,14 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
           if (!run || !(run.path || reportedPath) || !run.startedAt || run.source !== 'windows') {
             json(response, 409, { error: 'Известный запуск не найден' }); return;
           }
-          await stopRun(run);
+          await stopRun(run, force);
           const { members: _members, ...record } = run;
           stopped.set(id, { ...record, path: reportedPath || record.path, status: 'stopped' });
           json(response, 200, { status: 'stopped' });
         } catch (error) {
-          json(response, 409, { error: error instanceof Error ? error.message : 'Не удалось остановить запуск' });
+          const requiresForce = !force && error instanceof StopError && error.requiresForce;
+          if (requiresForce) forceEligible.add(id);
+          json(response, 409, { error: error instanceof Error ? error.message : 'Не удалось остановить запуск', requiresForce });
         } finally { stopping.delete(id); }
         return;
       }
