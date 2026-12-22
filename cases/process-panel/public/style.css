@@ -13,3 +13,5 @@ button:disabled { opacity: .6; cursor: wait; }
 .project h2 { font-size: 1.25rem; }
 .path { margin: 6px 0 12px; overflow-wrap: anywhere; }
 .run { display: flex; flex-wrap: wrap; gap: 8px 20px; border-top: 1px solid #e2e6ed; padding: 12px 0 2px; }
+#stop-selected { margin-bottom: 16px; }
+.run input[type="checkbox"] { align-self: center; }

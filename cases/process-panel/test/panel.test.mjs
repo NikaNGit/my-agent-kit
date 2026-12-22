@@ -5,6 +5,29 @@ import { reportRun } from '../reporter.mjs';
 import { parseNpmDevCommand } from '../dist/discovery.js';
 import { StopError } from '../dist/stop.js';
 
+test('selected stops require confirmation and report partial results independently', async (t) => {
+  const baseRun = { path: 'D:\\work\\demo', pid: 42, startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  const runs = [{ ...baseRun, id: 'a' }, { ...baseRun, id: 'b', pid: 43, path: null }, { ...baseRun, id: 'c', pid: 44 }];
+  const attempts = [];
+  const server = createPanelServer({ discoverRuns: async () => runs,
+    stopRun: async run => { attempts.push(run.id); if (run.id === 'b') throw new StopError('Windows требует /F', true); } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs`;
+  const stop = confirmed => fetch(`${base}/stop-selected`, { method: 'POST', body: JSON.stringify({ ids: ['a', 'b'], confirmed }) });
+  assert.equal((await stop(false)).status, 400);
+  assert.deepEqual(attempts, []);
+  const response = await stop(true);
+  assert.equal(response.status, 200);
+  const { results } = await response.json();
+  assert.deepEqual(results.map(item => [item.id, item.httpStatus]), [['a', 200], ['b', 409]]);
+  assert.equal(results[1].requiresForce, true);
+  assert.deepEqual(attempts, ['a', 'b']);
+  const groups = await (await fetch(base)).json();
+  assert.equal(groups.flatMap(group => group.runs).find(run => run.id === 'a').status, 'stopped');
+  assert.notEqual(groups.flatMap(group => group.runs).find(run => run.id === 'b').status, 'stopped');
+});
+
 test('an unknown project requires confirmation and retains its stopped status', async (t) => {
   const run = { id: 'unknown', path: null, name: null, pid: 42,
     startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };

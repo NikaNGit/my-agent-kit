@@ -1,8 +1,11 @@
 const projects = document.querySelector('#projects');
 const status = document.querySelector('#status');
 const refresh = document.querySelector('#refresh');
+const stopSelected = document.querySelector('#stop-selected');
 let loading = false;
+let batchPending = false;
 let groups = [];
+const selected = new Set();
 const failures = new Map();
 const pending = new Set();
 
@@ -11,6 +14,40 @@ function element(tag, text, className) {
   if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+function updateSelectionButton() {
+  stopSelected.disabled = batchPending || selected.size === 0;
+}
+
+async function stopSelection() {
+  const runs = groups.flatMap(group => group.runs).filter(run => selected.has(run.id));
+  if (!runs.length || batchPending) return;
+  const list = runs.map(run => `${run.name || run.path || 'Неизвестный проект'} — PID ${run.pid}, ${run.startedAt || 'время неизвестно'}`).join('\n');
+  if (!window.confirm(`Остановить выбранные запуски?\n${list}`)) return;
+  batchPending = true;
+  updateSelectionButton();
+  render(groups);
+  try {
+    const response = await fetch('/api/runs/stop-selected', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: runs.map(run => run.id), confirmed: true })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Не удалось остановить выбранные запуски');
+    for (const item of result.results) {
+      selected.delete(item.id);
+      if (item.httpStatus === 200) failures.delete(item.id);
+      else failures.set(item.id, { message: item.error, requiresForce: item.requiresForce === true });
+    }
+  } catch (error) {
+    for (const run of runs) failures.set(run.id, { message: error.message || 'Не удалось связаться с панелью.' });
+  } finally {
+    batchPending = false;
+    updateSelectionButton();
+    render(groups);
+  }
+  await update();
 }
 
 async function stopRun(run, force = false) {
@@ -39,6 +76,10 @@ async function stopRun(run, force = false) {
 }
 
 function render(groups) {
+  const available = new Set(groups.flatMap(group => group.runs)
+    .filter(run => run.source === 'windows' && run.status !== 'stopped').map(run => run.id));
+  for (const id of selected) if (!available.has(id)) selected.delete(id);
+  updateSelectionButton();
   projects.replaceChildren();
   for (const group of groups) {
     const card = element('article', undefined, 'project');
@@ -53,6 +94,16 @@ function render(groups) {
       row.append(element('span', `Порты: ${run.ports.length ? run.ports.join(', ') : 'неизвестны'}`));
       row.append(element('span', run.source === 'windows' ? 'Источник: Windows' : 'Источник: проект'));
       if (run.status !== 'stopped' && run.source === 'windows') {
+        const select = element('input');
+        select.type = 'checkbox';
+        select.checked = selected.has(run.id);
+        select.disabled = batchPending;
+        select.setAttribute('aria-label', `Выбрать PID ${run.pid}`);
+        select.addEventListener('change', () => {
+          if (select.checked) selected.add(run.id); else selected.delete(run.id);
+          updateSelectionButton();
+        });
+        row.prepend(select);
         const failure = failures.get(run.id);
         const stop = element('button', 'Остановить');
         stop.type = 'button';
@@ -97,5 +148,6 @@ async function update() {
 }
 
 refresh.addEventListener('click', update);
+stopSelected.addEventListener('click', () => void stopSelection());
 void update();
 setInterval(update, 5000);
