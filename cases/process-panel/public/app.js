@@ -15,13 +15,15 @@ function element(tag, text, className) {
 
 async function stopRun(run, force = false) {
   if (force && !window.confirm(`Принудительно остановить PID ${run.pid}? Приложение может не успеть сохранить данные.`)) return;
+  const unknown = !run.path;
+  if (!force && unknown && !window.confirm(`Остановить неизвестный проект, PID ${run.pid}, запущенный ${run.startedAt || 'в неизвестное время'}?`)) return;
   pending.add(run.id);
   failures.delete(run.id);
   render(groups);
   try {
     const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/stop${force ? '/force' : ''}`, {
       method: 'POST',
-      ...(force ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmed: true }) } : {})
+      ...(force || unknown ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmed: true }) } : {})
     });
     const result = await response.json();
     if (!response.ok) {
@@ -50,7 +52,7 @@ function render(groups) {
       row.append(element('span', `Запущен: ${started}`));
       row.append(element('span', `Порты: ${run.ports.length ? run.ports.join(', ') : 'неизвестны'}`));
       row.append(element('span', run.source === 'windows' ? 'Источник: Windows' : 'Источник: проект'));
-      if (run.status !== 'stopped' && group.path && run.source === 'windows') {
+      if (run.status !== 'stopped' && run.source === 'windows') {
         const failure = failures.get(run.id);
         const stop = element('button', 'Остановить');
         stop.type = 'button';

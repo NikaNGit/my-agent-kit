@@ -86,14 +86,14 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
       if (stopMatch && request.method === 'POST') {
         const id = decodeURIComponent(stopMatch[1]);
         const force = Boolean(stopMatch[2]);
+        let body = '';
+        for await (const chunk of request) {
+          body += String(chunk);
+          if (body.length > 1024) break;
+        }
+        let confirmed = false;
+        try { confirmed = body.length <= 1024 && JSON.parse(body)?.confirmed === true; } catch { /* Invalid confirmation. */ }
         if (force) {
-          let body = '';
-          for await (const chunk of request) {
-            body += String(chunk);
-            if (body.length > 1024) break;
-          }
-          let confirmed = false;
-          try { confirmed = body.length <= 1024 && JSON.parse(body)?.confirmed === true; } catch { /* Invalid confirmation. */ }
           if (!confirmed) { json(response, 400, { error: 'Нужно подтвердить принудительную остановку' }); return; }
           if (!forceEligible.has(id)) { json(response, 409, { error: 'Нет подтверждённого отказа обычной остановки' }); return; }
         }
@@ -105,8 +105,11 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
           const reportedPath = run && [...runs.values()].find(entry =>
             Date.now() - entry.seenAt <= 15000 && entry.run.path &&
             includesProcess(run, entry.run.pid, entry.run.startedAt))?.run.path;
-          if (!run || !(run.path || reportedPath) || !run.startedAt || run.source !== 'windows') {
+          if (!run || !run.startedAt || run.source !== 'windows') {
             json(response, 409, { error: 'Известный запуск не найден' }); return;
+          }
+          if (!(run.path || reportedPath) && !confirmed) {
+            json(response, 409, { error: 'Подтверди остановку неизвестного проекта', confirmationRequired: true }); return;
           }
           await stopRun(run, force);
           const { members: _members, ...record } = run;
