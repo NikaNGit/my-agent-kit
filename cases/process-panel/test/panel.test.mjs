@@ -66,6 +66,44 @@ test('other stop errors do not enable force stop', async (t) => {
   assert.equal((await fetch(`${base}/force`, { method: 'POST', body: '{"confirmed":true}' })).status, 409);
 });
 
+test('a failed forced stop reports the reason and leaves the run active', async (t) => {
+  const run = { id: 'first', path: 'D:\\work\\demo', pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  const server = createPanelServer({ discoverRuns: async () => [run],
+    stopRun: async (_item, force) => {
+      if (!force) throw new StopError('Windows требует /F', true);
+      throw new StopError('Не удалось подтвердить завершение');
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs`;
+  const normal = await fetch(`${base}/first/stop`, { method: 'POST' });
+  assert.equal((await normal.json()).requiresForce, true);
+  const forced = await fetch(`${base}/first/stop/force`, {
+    method: 'POST', body: JSON.stringify({ confirmed: true })
+  });
+  assert.equal(forced.status, 409);
+  assert.deepEqual(await forced.json(), { error: 'Не удалось подтвердить завершение', requiresForce: false });
+  const groups = await (await fetch(base)).json();
+  assert.equal(groups[0].runs[0].status ?? 'running', 'running');
+});
+
+test('a replacement run is not stopped after an earlier force confirmation becomes stale', async (t) => {
+  const run = { id: 'original', path: 'D:\\work\\demo', pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  let discovered = [run];
+  const attempts = [];
+  const server = createPanelServer({ discoverRuns: async () => discovered,
+    stopRun: async (_item, force) => { attempts.push(force); throw new StopError('Windows требует /F', true); } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs/original/stop`;
+  assert.equal((await fetch(base, { method: 'POST' })).status, 409);
+  discovered = [{ ...run, id: 'replacement', startedAt: '2026-12-01T11:00:00.000Z' }];
+  assert.equal((await fetch(`${base}/force`, { method: 'POST', body: '{"confirmed":true}' })).status, 409);
+  assert.deepEqual(attempts, [false]);
+});
+
 test('stopping one known run retains its status and leaves a new run independent', async (t) => {
   const first = { id: 'first', path: 'D:\\work\\demo', name: 'Demo', pid: 42,
     startedAt: '2026-12-01T10:00:00.000Z', ports: [5173], source: 'windows' };
