@@ -66,7 +66,7 @@ async function readStopOptions(request: IncomingMessage): Promise<{ confirmed?: 
   let body = '';
   for await (const chunk of request) {
     body += String(chunk);
-    if (body.length > 16384) return null;
+    if (body.length > 1048576) return null;
   }
   try { return body ? JSON.parse(body) : {}; } catch { return null; }
 }
@@ -118,7 +118,7 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
       if (path === '/api/runs/stop-selected' && request.method === 'POST') {
         const options = await readStopOptions(request);
         const ids = options?.ids;
-        if (options?.confirmed !== true || !Array.isArray(ids) || !ids.length || ids.length > 100 ||
+        if (options?.confirmed !== true || !Array.isArray(ids) || !ids.length ||
             ids.some(id => typeof id !== 'string' || !id.length || id.length > 200)) {
           json(response, 400, { error: 'Подтверди список выбранных запусков' }); return;
         }

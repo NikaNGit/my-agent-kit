@@ -26,6 +26,11 @@ test('selected stops require confirmation and report partial results independent
   const groups = await (await fetch(base)).json();
   assert.equal(groups.flatMap(group => group.runs).find(run => run.id === 'a').status, 'stopped');
   assert.notEqual(groups.flatMap(group => group.runs).find(run => run.id === 'b').status, 'stopped');
+  const missing = await fetch(`${base}/stop-selected`, { method: 'POST', body: JSON.stringify({
+    ids: Array.from({ length: 101 }, (_, index) => `missing-${index}`), confirmed: true
+  }) });
+  assert.equal(missing.status, 200);
+  assert.equal((await missing.json()).results.length, 101);
 });
 
 test('an unknown project requires confirmation and retains its stopped status', async (t) => {

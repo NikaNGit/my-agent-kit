@@ -17,7 +17,8 @@ function element(tag, text, className) {
 }
 
 function updateSelectionButton() {
-  stopSelected.disabled = batchPending || selected.size === 0;
+  stopSelected.disabled = batchPending || pending.size > 0 || selected.size === 0;
+  stopSelected.textContent = batchPending ? 'Останавливаем выбранные…' : 'Остановить выбранные';
 }
 
 async function stopSelection() {
@@ -97,7 +98,7 @@ function render(groups) {
         const select = element('input');
         select.type = 'checkbox';
         select.checked = selected.has(run.id);
-        select.disabled = batchPending;
+        select.disabled = batchPending || pending.has(run.id);
         select.setAttribute('aria-label', `Выбрать PID ${run.pid}`);
         select.addEventListener('change', () => {
           if (select.checked) selected.add(run.id); else selected.delete(run.id);
@@ -107,7 +108,7 @@ function render(groups) {
         const failure = failures.get(run.id);
         const stop = element('button', 'Остановить');
         stop.type = 'button';
-        stop.disabled = pending.has(run.id);
+        stop.disabled = batchPending || pending.has(run.id);
         const error = element('span');
         error.setAttribute('role', 'alert');
         error.textContent = failure?.message || '';
@@ -116,7 +117,7 @@ function render(groups) {
         if (failure?.requiresForce) {
           const force = element('button', 'Принудительно остановить');
           force.type = 'button';
-          force.disabled = pending.has(run.id);
+          force.disabled = batchPending || pending.has(run.id);
           force.addEventListener('click', () => void stopRun(run, true));
           row.append(force);
         }
