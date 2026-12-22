@@ -62,6 +62,15 @@ async function readReport(request: IncomingMessage): Promise<Run> {
   };
 }
 
+async function readStopOptions(request: IncomingMessage): Promise<{ confirmed?: boolean; ids?: unknown } | null> {
+  let body = '';
+  for await (const chunk of request) {
+    body += String(chunk);
+    if (body.length > 1048576) return null;
+  }
+  try { return body ? JSON.parse(body) : {}; } catch { return null; }
+}
+
 export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun = stopWindowsRun }: {
   discoverRuns?: () => Promise<Run[]>;
   stopRun?: (run: Run, force?: boolean) => Promise<void>;
@@ -79,47 +88,54 @@ export function createPanelServer({ discoverRuns = discoverWindowsRuns, stopRun 
     }
     return discovery;
   }
+  async function stopOne(id: string, force: boolean, confirmed: boolean) {
+    const failure = (status: number, error: string, extra = {}) => ({ status, body: { error, ...extra } });
+    if (force && !confirmed) return failure(400, 'Нужно подтвердить принудительную остановку');
+    if (force && !forceEligible.has(id)) return failure(409, 'Нет подтверждённого отказа обычной остановки');
+    if (stopping.has(id) || stopped.has(id)) return failure(409, 'Запуск уже остановлен или останавливается');
+    stopping.add(id);
+    forceEligible.delete(id);
+    try {
+      const run = (await discoverRuns()).find(item => item.id === id);
+      const reportedPath = run && [...runs.values()].find(entry =>
+        Date.now() - entry.seenAt <= 15000 && entry.run.path &&
+        includesProcess(run, entry.run.pid, entry.run.startedAt))?.run.path;
+      if (!run || !run.startedAt || run.source !== 'windows') return failure(409, 'Известный запуск не найден');
+      if (!(run.path || reportedPath) && !confirmed) return failure(409, 'Подтверди остановку неизвестного проекта', { confirmationRequired: true });
+      await stopRun(run, force);
+      const { members: _members, ...record } = run;
+      stopped.set(id, { ...record, path: reportedPath || record.path, status: 'stopped' });
+      return { status: 200, body: { status: 'stopped' } };
+    } catch (error) {
+      const requiresForce = !force && error instanceof StopError && error.requiresForce;
+      if (requiresForce) forceEligible.add(id);
+      return failure(409, error instanceof Error ? error.message : 'Не удалось остановить запуск', { requiresForce });
+    } finally { stopping.delete(id); }
+  }
   return createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (path === '/api/runs/stop-selected' && request.method === 'POST') {
+        const options = await readStopOptions(request);
+        const ids = options?.ids;
+        if (options?.confirmed !== true || !Array.isArray(ids) || !ids.length ||
+            ids.some(id => typeof id !== 'string' || !id.length || id.length > 200)) {
+          json(response, 400, { error: 'Подтверди список выбранных запусков' }); return;
+        }
+        const results = [];
+        for (const id of new Set<string>(ids)) {
+          const result = await stopOne(id, false, true);
+          results.push({ id, httpStatus: result.status, ...result.body });
+        }
+        json(response, 200, { results }); return;
+      }
       const stopMatch = /^\/api\/runs\/([^/]+)\/stop(\/force)?$/.exec(path);
       if (stopMatch && request.method === 'POST') {
         const id = decodeURIComponent(stopMatch[1]);
         const force = Boolean(stopMatch[2]);
-        let body = '';
-        for await (const chunk of request) {
-          body += String(chunk);
-          if (body.length > 1024) break;
-        }
-        let confirmed = false;
-        try { confirmed = body.length <= 1024 && JSON.parse(body)?.confirmed === true; } catch { /* Invalid confirmation. */ }
-        if (force) {
-          if (!confirmed) { json(response, 400, { error: 'Нужно подтвердить принудительную остановку' }); return; }
-          if (!forceEligible.has(id)) { json(response, 409, { error: 'Нет подтверждённого отказа обычной остановки' }); return; }
-        }
-        if (stopping.has(id) || stopped.has(id)) { json(response, 409, { error: 'Запуск уже остановлен или останавливается' }); return; }
-        stopping.add(id);
-        forceEligible.delete(id);
-        try {
-          const run = (await discoverRuns()).find(item => item.id === id);
-          const reportedPath = run && [...runs.values()].find(entry =>
-            Date.now() - entry.seenAt <= 15000 && entry.run.path &&
-            includesProcess(run, entry.run.pid, entry.run.startedAt))?.run.path;
-          if (!run || !run.startedAt || run.source !== 'windows') {
-            json(response, 409, { error: 'Известный запуск не найден' }); return;
-          }
-          if (!(run.path || reportedPath) && !confirmed) {
-            json(response, 409, { error: 'Подтверди остановку неизвестного проекта', confirmationRequired: true }); return;
-          }
-          await stopRun(run, force);
-          const { members: _members, ...record } = run;
-          stopped.set(id, { ...record, path: reportedPath || record.path, status: 'stopped' });
-          json(response, 200, { status: 'stopped' });
-        } catch (error) {
-          const requiresForce = !force && error instanceof StopError && error.requiresForce;
-          if (requiresForce) forceEligible.add(id);
-          json(response, 409, { error: error instanceof Error ? error.message : 'Не удалось остановить запуск', requiresForce });
-        } finally { stopping.delete(id); }
+        const options = await readStopOptions(request);
+        const result = await stopOne(id, force, options?.confirmed === true);
+        json(response, result.status, result.body);
         return;
       }
       if (path === '/api/runs' && request.method === 'POST') {
