@@ -5,6 +5,27 @@ import { reportRun } from '../reporter.mjs';
 import { parseNpmDevCommand } from '../dist/discovery.js';
 import { StopError } from '../dist/stop.js';
 
+test('an unknown project requires confirmation and retains its stopped status', async (t) => {
+  const run = { id: 'unknown', path: null, name: null, pid: 42,
+    startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
+  let discovered = [run];
+  const attempts = [];
+  const server = createPanelServer({ discoverRuns: async () => discovered,
+    stopRun: async item => { attempts.push(item.id); discovered = []; } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/runs`;
+  const stop = body => fetch(`${base}/unknown/stop`, { method: 'POST', body });
+  assert.equal((await stop()).status, 409);
+  assert.equal((await stop('{"confirmed":false}')).status, 409);
+  assert.deepEqual(attempts, []);
+  assert.equal((await stop('{"confirmed":true}')).status, 200);
+  const groups = await (await fetch(base)).json();
+  assert.equal(groups[0].path, null);
+  assert.equal(groups[0].runs[0].status, 'stopped');
+  assert.deepEqual(attempts, ['unknown']);
+});
+
 test('force stop requires a prior Windows refusal and explicit confirmation', async (t) => {
   const run = { id: 'first', path: 'D:\\work\\demo', name: 'Demo', pid: 42,
     startedAt: '2026-12-01T10:00:00.000Z', ports: [], source: 'windows' };
